@@ -68,7 +68,9 @@ func TestEmbedders_VectorsInOrderAndBatched(t *testing.T) {
 		perIn  int64
 	}{
 		"ollama": {false, func(url string) Embedder { return NewOllamaEmbedder(url, "nomic-embed-text") }, 5},
-		"openai": {true, func(url string) Embedder { return NewOpenAIEmbedder("key-must-not-leak", url+"/v1", "text-embedding-3-small") }, 7},
+		"openai": {true, func(url string) Embedder {
+			return NewOpenAIEmbedder("key-must-not-leak", url+"/v1", "text-embedding-3-small")
+		}, 7},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
