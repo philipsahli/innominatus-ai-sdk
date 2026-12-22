@@ -33,9 +33,10 @@ verification/
 
 Each script is a `package main` in its own directory and imports
 `github.com/philipsahli/innominatus-ai-sdk/verification/common` instead of
-carrying its own helpers. `common.SaveJSON` writes to `../../docs/verification`,
-so run a script from its own directory. Artifacts are created with mode 0600 in
-a 0750 directory.
+carrying its own helpers. `common.SaveJSON` writes to `docs/verification/` under
+the repo root, from any directory inside the repo (`go run ./verification/llm`
+works too). Artifacts are created with mode 0600 in a 0750 directory and are
+gitignored: they hold real model output.
 
 ## Creating a Verification Script
 

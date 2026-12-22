@@ -12,3 +12,6 @@
 coverage.out
 *.coverprofile
 gosec-report.json
+
+# Verification artifacts: real model output, kept local
+/docs/verification/*.json
