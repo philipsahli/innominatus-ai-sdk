@@ -10,8 +10,19 @@ import (
 	"github.com/philipsahli/innominatus-ai-sdk/verification/common"
 )
 
-func TestSaveJSON(t *testing.T) {
+// newRepo makes a temp dir that looks like the SDK repo root.
+func newRepo(t *testing.T) string {
+	t.Helper()
 	root := t.TempDir()
+	goMod := "module github.com/philipsahli/innominatus-ai-sdk\n\ngo 1.24\n"
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte(goMod), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func TestSaveJSON(t *testing.T) {
+	root := newRepo(t)
 	scriptDir := filepath.Join(root, "verification", "feature")
 	if err := os.MkdirAll(scriptDir, 0o750); err != nil {
 		t.Fatal(err)
@@ -24,7 +35,10 @@ func TestSaveJSON(t *testing.T) {
 		t.Fatalf("SaveJSON: %v", err)
 	}
 
-	abs := filepath.Join(scriptDir, path)
+	abs := path
+	if !filepath.IsAbs(abs) {
+		t.Errorf("path = %s, want an absolute path", path)
+	}
 	if got := filepath.Dir(abs); got != filepath.Join(root, "docs", "verification") {
 		t.Errorf("artifact dir = %s, want <root>/docs/verification", got)
 	}
@@ -73,8 +87,48 @@ func ExamplePass() {
 	// Output: ✓ Analyzed 3 files
 }
 
+func TestSaveJSON_FromRepoRoot_WritesInsideRepo(t *testing.T) {
+	root := newRepo(t)
+	t.Chdir(root)
+
+	path, err := common.SaveJSON("test", map[string]string{})
+	if err != nil {
+		t.Fatalf("SaveJSON: %v", err)
+	}
+	if got := filepath.Dir(path); got != filepath.Join(root, "docs", "verification") {
+		t.Errorf("artifact dir = %s, want <root>/docs/verification", got)
+	}
+}
+
+func TestSaveJSON_NestedModule_UsesSDKRoot(t *testing.T) {
+	root := newRepo(t)
+	example := filepath.Join(root, "examples", "rag-demo")
+	if err := os.MkdirAll(example, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(example, "go.mod"), []byte("module rag-demo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(example)
+
+	path, err := common.SaveJSON("test", map[string]string{})
+	if err != nil {
+		t.Fatalf("SaveJSON: %v", err)
+	}
+	if got := filepath.Dir(path); got != filepath.Join(root, "docs", "verification") {
+		t.Errorf("artifact dir = %s, want <root>/docs/verification", got)
+	}
+}
+
+func TestSaveJSON_OutsideRepo_ReturnsError(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if _, err := common.SaveJSON("test", map[string]string{}); err == nil {
+		t.Fatal("expected error outside the SDK repo")
+	}
+}
+
 func TestSaveJSONDirError(t *testing.T) {
-	root := t.TempDir()
+	root := newRepo(t)
 	scriptDir := filepath.Join(root, "verification", "feature")
 	if err := os.MkdirAll(scriptDir, 0o750); err != nil {
 		t.Fatal(err)
@@ -91,7 +145,7 @@ func TestSaveJSONDirError(t *testing.T) {
 }
 
 func TestSaveJSONMarshalError(t *testing.T) {
-	t.Chdir(t.TempDir())
+	t.Chdir(newRepo(t))
 	if _, err := common.SaveJSON("bad", make(chan int)); err == nil {
 		t.Fatal("expected error for a value JSON cannot encode")
 	}
