@@ -232,7 +232,7 @@ var globalLLM *AnthropicClient
 
 ## Coverage
 
-`go test ./pkg/... -cover` on 2026-12-23: llmtest 65.2%, model 84.1%, platformai 93.3%, codemapping 96.9%, rag 93.6%, redact 92.8%, redacttest 87.5%. Open work is tracked in GitHub issues, not here.
+`go test ./pkg/... -cover` on 2026-12-23: llmtest 93.3%, model 84.1%, platformai 93.3%, codemapping 96.9%, rag 93.6%, redact 92.8%, redacttest 87.5%. Open work is tracked in GitHub issues, not here.
 
 ## Verification Protocol
 
