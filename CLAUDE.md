@@ -10,7 +10,7 @@ Go packages for calling language models from platform tooling. `pkg/model` is on
 
 - **Language:** Go 1.26.0 (the `go` line in `go.mod`)
 - **LLM Providers:** Anthropic, Bedrock, OpenAI-compatible, Ollama, GitHub Copilot (`pkg/model`)
-- **Embedding Providers:** OpenAI, Voyage AI, Ollama (`pkg/platformai/rag`; `model.Embedder` has Ollama and OpenAI)
+- **Embedding Providers:** OpenAI, Voyage AI, Ollama (`pkg/platformai/rag`; built from `model.Embedder`, which has Ollama, OpenAI and Voyage AI)
 - **CLI Framework:** Cobra
 - **Config Format:** YAML (gopkg.in/yaml.v3)
 - **Vector Store:** In-memory (custom implementation)
