@@ -2,15 +2,15 @@
 
 ## Project Overview
 
-A Go SDK for AI-powered platform engineering automation. Analyzes code repositories and generates optimized platform configurations using Claude AI. Features include code-to-platform mapping, RAG (Retrieval-Augmented Generation) for custom knowledge bases, and multi-language support.
+Go packages for calling language models from platform tooling. `pkg/model` is one `Model` interface over several providers with retries, tool rounds, a token budget, a provider allowlist and an instrument wrapper (redaction, tracing, metrics, audit). `pkg/redact` removes credentials from prompts and logs. `pkg/llmtest` pins the requests a feature sends. `pkg/platformai` is a facade over `codemapping` (repo analysis and platform config generation) and `rag` (embeddings, in-memory vector store, retriever).
 
 **Repository:** github.com/philipsahli/innominatus-ai-sdk
 
 ## Tech Stack
 
-- **Language:** Go 1.24.1
+- **Language:** Go 1.26.0 (the `go` line in `go.mod`)
 - **LLM Providers:** Anthropic, Bedrock, OpenAI-compatible, Ollama, GitHub Copilot (`pkg/model`)
-- **Embedding Providers:** OpenAI, Voyage AI
+- **Embedding Providers:** OpenAI, Voyage AI, Ollama (`pkg/platformai/rag`; `model.Embedder` has Ollama and OpenAI)
 - **CLI Framework:** Cobra
 - **Config Format:** YAML (gopkg.in/yaml.v3)
 - **Vector Store:** In-memory (custom implementation)
@@ -230,13 +230,9 @@ type Module struct {
 var globalLLM *AnthropicClient
 ```
 
-## Current Focus
+## Coverage
 
-**Sprint: Core SDK Stability & Testing**
-- Add comprehensive test coverage (currently 0%)
-- Implement integration tests for LLM/RAG modules
-- Add example verification scripts
-- Performance optimization for large repositories
+`go test ./pkg/... -cover` on 2026-12-23: llmtest 65.2%, model 84.1%, platformai 93.3%, codemapping 96.9%, rag 93.6%, redact 92.8%, redacttest 87.5%. Open work is tracked in GitHub issues, not here.
 
 ## Verification Protocol
 
@@ -326,7 +322,7 @@ func NewModule(llmClient *anthropicModel) *Module
 - Use `defer` for cleanup
 - Prefer composition over inheritance
 - Use `_test` package for black-box testing
-- Leverage zero values when sensible
+- Use zero values when sensible
 
 ## Development Workflow
 

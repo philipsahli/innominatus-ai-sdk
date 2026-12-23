@@ -170,6 +170,5 @@ Write code that:
 ## Resources
 
 - CLAUDE.md - Project-specific guidelines
-- DIGEST.md - Architecture overview
 - Go Code Review Comments: https://go.dev/wiki/CodeReviewComments
 - Effective Go: https://go.dev/doc/effective_go

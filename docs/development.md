@@ -17,8 +17,8 @@ gosec ./...                 # Security scan
 
 ## Verification
 ```bash
-go run verification/examples/codemapping_verify.go
-go run verification/examples/rag_verify.go
+go run ./verification/codemapping
+go run ./verification/rag
 ```
 
 ## Guidelines

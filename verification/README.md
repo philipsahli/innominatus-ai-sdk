@@ -130,13 +130,17 @@ import (
     "context"
     "github.com/philipsahli/innominatus-ai-sdk/pkg/platformai"
     "github.com/philipsahli/innominatus-ai-sdk/pkg/platformai/codemapping"
+    "github.com/philipsahli/innominatus-ai-sdk/verification/common"
 )
 
 func main() {
     ctx := context.Background()
 
     // Setup
-    sdk, _ := platformai.New(ctx, &platformai.Config{...})
+    sdk, err := platformai.New(ctx, &platformai.Config{...})
+    if err != nil {
+        common.Fail("SDK initialization failed: %v", err)
+    }
 
     // Execute
     result, err := sdk.CodeMapping().Analyze(ctx, codemapping.AnalyzeRequest{
@@ -170,9 +174,12 @@ func main() {
 ### 1. Use Real Data
 ```go
 // ✅ Good: Test with actual repository
-result, _ := sdk.CodeMapping().Analyze(ctx, codemapping.AnalyzeRequest{
+result, err := sdk.CodeMapping().Analyze(ctx, codemapping.AnalyzeRequest{
     RepoPath: "../../testdata/sample-go-repo",
 })
+if err != nil {
+    common.Fail("Analysis failed: %v", err)
+}
 
 // ❌ Bad: Mocked or fake data
 result := &AnalyzeResult{...}  // hardcoded
