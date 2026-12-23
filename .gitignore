@@ -15,3 +15,6 @@ gosec-report.json
 
 # Verification artifacts: real model output, kept local
 /docs/verification/*.json
+
+# Local tool state (logs hold machine-specific paths)
+/.autopilot/
