@@ -6,7 +6,7 @@ Go packages for calling language models from platform tooling: one interface ove
 
 | Package | What it does |
 |---|---|
-| [`pkg/model`](pkg/model/) | One `Model` interface with Anthropic, Bedrock, OpenAI-compatible, Ollama, GitHub Copilot and replay backends. `Loop` for retries and tool rounds, `Budget` for token limits, `Guard` for a provider allowlist, `Instrument` for redaction, tracing, metrics and an audit hook. `Embedder` with Ollama and OpenAI backends |
+| [`pkg/model`](pkg/model/) | One `Model` interface with Anthropic, Bedrock, OpenAI-compatible, Ollama, GitHub Copilot and replay backends. `Loop` for retries and tool rounds, `Budget` for token limits, `Guard` for a provider allowlist, `Instrument` for redaction, tracing, metrics and an audit hook. `Embedder` with Ollama, OpenAI and Voyage AI backends |
 | [`pkg/redact`](pkg/redact/) | Removes credentials from prompts and log lines: known values, token and key patterns, credential-named fields, Terraform defaults. `pkg/redact/redacttest` has a corpus of fake secrets to test your own prompt path |
 | [`pkg/llmtest`](pkg/llmtest/) | Golden-request tests: a scripted backend records every request a feature sends and compares it with a file under `testdata/ai-requests` |
 | [`pkg/platformai`](pkg/platformai/) | Facade over two modules: `codemapping` (detects languages, frameworks and dependencies in a repo and asks the model for a platform config) and `rag` (embeddings, in-memory vector store, retriever, `ChunkDocument`) |

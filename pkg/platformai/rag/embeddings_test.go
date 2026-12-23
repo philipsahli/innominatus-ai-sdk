@@ -3,82 +3,43 @@ package rag
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/philipsahli/innominatus-ai-sdk/pkg/model"
 )
-
-// redirectTransport sends every request to target and records the URL the
-// client asked for, because the endpoint URLs are fixed in the clients.
-type redirectTransport struct {
-	target    *url.URL
-	base      http.RoundTripper
-	requested []string
-}
-
-func (rt *redirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	rt.requested = append(rt.requested, req.URL.String())
-	out := req.Clone(req.Context())
-	out.URL.Scheme = rt.target.Scheme
-	out.URL.Host = rt.target.Host
-	out.Host = rt.target.Host
-	return rt.base.RoundTrip(out)
-}
 
 type embeddingClientCase struct {
 	name         string
-	wantURL      string
+	provider     string
 	defaultModel string
-	build        func(model string, hc *http.Client) EmbeddingProvider
 }
 
-func embeddingClientCases() []embeddingClientCase {
-	return []embeddingClientCase{
-		{
-			name:         "voyage",
-			wantURL:      "https://api.voyageai.com/v1/embeddings",
-			defaultModel: "voyage-3",
-			build: func(model string, hc *http.Client) EmbeddingProvider {
-				c := NewVoyageEmbeddingClient("test-key", model)
-				c.httpClient = hc
-				return c
-			},
-		},
-		{
-			name:         "openai",
-			wantURL:      "https://api.openai.com/v1/embeddings",
-			defaultModel: "text-embedding-3-small",
-			build: func(model string, hc *http.Client) EmbeddingProvider {
-				c := NewOpenAIEmbeddingClient("test-key", model)
-				c.httpClient = hc
-				return c
-			},
-		},
-	}
+var embeddingClientCases = []embeddingClientCase{
+	{name: "voyage", provider: "voyageai", defaultModel: "voyage-3"},
+	{name: "openai", provider: "openai", defaultModel: "text-embedding-3-small"},
 }
 
-// startServer returns a client whose requests reach handler instead of the network.
-func startServer(t *testing.T, handler http.HandlerFunc) (*http.Client, *redirectTransport) {
+// startProvider builds the provider of cc against handler.
+func startProvider(t *testing.T, cc embeddingClientCase, modelName string, handler http.HandlerFunc) EmbeddingProvider {
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	target, err := url.Parse(srv.URL)
+	p, err := NewEmbeddingProvider(Config{EmbeddingProvider: cc.provider, APIKey: "test-key", Model: modelName, BaseURL: srv.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt := &redirectTransport{target: target, base: srv.Client().Transport}
-	return &http.Client{Transport: rt}, rt
+	return p
 }
 
 func TestEmbeddingClientsSendRequest(t *testing.T) {
-	for _, cc := range embeddingClientCases() {
-		for _, model := range []string{"", "custom-model"} {
-			t.Run(cc.name+"/model="+model, func(t *testing.T) {
-				wantModel := model
+	for _, cc := range embeddingClientCases {
+		for _, modelName := range []string{"", "custom-model"} {
+			t.Run(cc.name+"/model="+modelName, func(t *testing.T) {
+				wantModel := modelName
 				if wantModel == "" {
 					wantModel = cc.defaultModel
 				}
@@ -86,7 +47,7 @@ func TestEmbeddingClientsSendRequest(t *testing.T) {
 					Input []string `json:"input"`
 					Model string   `json:"model"`
 				}
-				hc, rt := startServer(t, func(w http.ResponseWriter, r *http.Request) {
+				p := startProvider(t, cc, modelName, func(w http.ResponseWriter, r *http.Request) {
 					if r.Method != http.MethodPost {
 						t.Errorf("method = %s, want POST", r.Method)
 					}
@@ -105,7 +66,7 @@ func TestEmbeddingClientsSendRequest(t *testing.T) {
 					_, _ = io.WriteString(w, `{"data":[{"index":0,"embedding":[0.1,0.2]},{"index":1,"embedding":[0.3,0.4]}]}`)
 				})
 
-				got, err := cc.build(model, hc).GenerateEmbeddings(context.Background(), []string{"one", "two"})
+				got, err := p.GenerateEmbeddings(context.Background(), []string{"one", "two"})
 				if err != nil {
 					t.Fatalf("GenerateEmbeddings() error = %v", err)
 				}
@@ -115,39 +76,38 @@ func TestEmbeddingClientsSendRequest(t *testing.T) {
 				if strings.Join(gotBody.Input, ",") != "one,two" || gotBody.Model != wantModel {
 					t.Errorf("body = %+v, want input [one two] model %s", gotBody, wantModel)
 				}
-				if len(rt.requested) != 1 || rt.requested[0] != cc.wantURL {
-					t.Errorf("requested URLs = %v, want [%s]", rt.requested, cc.wantURL)
-				}
 			})
 		}
 	}
 }
 
+// Failures are model.CallError values, so a caller tells a busy provider
+// from a bad request as for model calls.
 func TestEmbeddingClientsResponses(t *testing.T) {
 	tests := []struct {
 		name       string
 		status     int
 		body       string
 		cancelCtx  bool
+		wantClass  model.Class
 		wantErr    string
 		wantSingle []float32
-		wantBatch  int
 	}{
-		{name: "success", status: 200, body: `{"data":[{"index":0,"embedding":[1,2]}]}`, wantSingle: []float32{1, 2}, wantBatch: 1},
-		{name: "non-200 with body", status: 429, body: `rate limited`, wantErr: "API request failed with status 429: rate limited"},
-		{name: "malformed JSON", status: 200, body: `{"data":`, wantErr: "failed to decode response"},
-		{name: "empty data", status: 200, body: `{"data":[]}`, wantErr: "got 0 embeddings for 1 inputs"},
-		{name: "cancelled context", status: 200, body: `{"data":[]}`, cancelCtx: true, wantErr: "failed to send request"},
+		{name: "success", status: 200, body: `{"data":[{"index":0,"embedding":[1,2]}]}`, wantSingle: []float32{1, 2}},
+		{name: "rate limited", status: 429, body: `{"error":{"message":"slow down"}}`, wantClass: model.Busy, wantErr: "slow down"},
+		{name: "voyage error detail", status: 400, body: `{"detail":"bad input"}`, wantClass: model.Bad, wantErr: "bad input"},
+		{name: "malformed JSON", status: 200, body: `{"data":`, wantClass: model.Bad, wantErr: "decode answer"},
+		{name: "empty data", status: 200, body: `{"data":[]}`, wantClass: model.Bad, wantErr: "0 vectors for 1 texts"},
+		{name: "cancelled context", status: 200, body: `{"data":[]}`, cancelCtx: true, wantClass: model.Busy},
 	}
 
-	for _, cc := range embeddingClientCases() {
+	for _, cc := range embeddingClientCases {
 		for _, tt := range tests {
 			t.Run(cc.name+"/"+tt.name, func(t *testing.T) {
-				hc, _ := startServer(t, func(w http.ResponseWriter, r *http.Request) {
+				p := startProvider(t, cc, "", func(w http.ResponseWriter, r *http.Request) {
 					w.WriteHeader(tt.status)
 					_, _ = io.WriteString(w, tt.body)
 				})
-				client := cc.build("", hc)
 				ctx := context.Background()
 				if tt.cancelCtx {
 					var cancel context.CancelFunc
@@ -155,27 +115,25 @@ func TestEmbeddingClientsResponses(t *testing.T) {
 					cancel()
 				}
 
-				single, err := client.GenerateEmbedding(ctx, "text")
-				if tt.wantErr != "" {
-					if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-						t.Errorf("GenerateEmbedding() error = %v, want containing %q", err, tt.wantErr)
-					}
-					if tt.cancelCtx && !errors.Is(err, context.Canceled) {
-						t.Errorf("GenerateEmbedding() error = %v, want context.Canceled", err)
-					}
-				} else if err != nil || len(single) != len(tt.wantSingle) || single[0] != tt.wantSingle[0] {
-					t.Errorf("GenerateEmbedding() = %v, %v, want %v", single, err, tt.wantSingle)
-				}
-
-				batch, err := client.GenerateEmbeddings(ctx, []string{"text"})
-				if tt.wantErr != "" {
-					if err == nil {
-						t.Errorf("GenerateEmbeddings() error = nil, want error")
+				single, err := p.GenerateEmbedding(ctx, "text")
+				if tt.wantSingle != nil {
+					if err != nil || len(single) != len(tt.wantSingle) || single[0] != tt.wantSingle[0] {
+						t.Errorf("GenerateEmbedding() = %v, %v, want %v", single, err, tt.wantSingle)
 					}
 					return
 				}
-				if err != nil || len(batch) != tt.wantBatch {
-					t.Errorf("GenerateEmbeddings() = %v, %v, want %d embeddings", batch, err, tt.wantBatch)
+				ce := model.AsCallError(err)
+				if ce == nil {
+					t.Fatalf("GenerateEmbedding() error = %v, want a *model.CallError", err)
+				}
+				if ce.Class != tt.wantClass {
+					t.Errorf("class = %v, want %v (%v)", ce.Class, tt.wantClass, err)
+				}
+				if !strings.Contains(err.Error(), tt.wantErr) {
+					t.Errorf("GenerateEmbedding() error = %v, want containing %q", err, tt.wantErr)
+				}
+				if _, err := p.GenerateEmbeddings(ctx, []string{"text"}); err == nil {
+					t.Errorf("GenerateEmbeddings() error = nil, want error")
 				}
 			})
 		}
@@ -183,12 +141,12 @@ func TestEmbeddingClientsResponses(t *testing.T) {
 }
 
 func TestEmbeddingClientsPlaceByIndex(t *testing.T) {
-	for _, cc := range embeddingClientCases() {
+	for _, cc := range embeddingClientCases {
 		t.Run(cc.name, func(t *testing.T) {
-			hc, _ := startServer(t, func(w http.ResponseWriter, r *http.Request) {
+			p := startProvider(t, cc, "", func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.WriteString(w, `{"data":[{"index":2,"embedding":[3]},{"index":1,"embedding":[2]},{"index":0,"embedding":[1]}]}`)
 			})
-			got, err := cc.build("", hc).GenerateEmbeddings(context.Background(), []string{"first", "second", "third"})
+			got, err := p.GenerateEmbeddings(context.Background(), []string{"first", "second", "third"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -205,22 +163,26 @@ func TestEmbeddingClientsRejectMalformedIndexes(t *testing.T) {
 		body    string
 		wantErr string
 	}{
-		{name: "missing index", body: `{"data":[{"index":0,"embedding":[1]},{"embedding":[2]}]}`, wantErr: "missing index"},
-		{name: "duplicate index", body: `{"data":[{"index":0,"embedding":[1]},{"index":0,"embedding":[2]}]}`, wantErr: "duplicate index 0"},
-		{name: "index out of range", body: `{"data":[{"index":0,"embedding":[1]},{"index":2,"embedding":[2]}]}`, wantErr: "index 2 out of range"},
-		{name: "negative index", body: `{"data":[{"index":-1,"embedding":[1]},{"index":0,"embedding":[2]}]}`, wantErr: "index -1 out of range"},
-		{name: "fewer than inputs", body: `{"data":[{"index":0,"embedding":[1]}]}`, wantErr: "got 1 embeddings for 2 inputs"},
-		{name: "more than inputs", body: `{"data":[{"index":0,"embedding":[1]},{"index":1,"embedding":[2]},{"index":2,"embedding":[3]}]}`, wantErr: "got 3 embeddings for 2 inputs"},
+		{name: "missing index", body: `{"data":[{"index":0,"embedding":[1]},{"embedding":[2]}]}`, wantErr: "without an index"},
+		{name: "duplicate index", body: `{"data":[{"index":0,"embedding":[1]},{"index":0,"embedding":[2]}]}`, wantErr: "index 0 twice"},
+		{name: "index out of range", body: `{"data":[{"index":0,"embedding":[1]},{"index":2,"embedding":[2]}]}`, wantErr: "index 2 for 2 texts"},
+		{name: "negative index", body: `{"data":[{"index":-1,"embedding":[1]},{"index":0,"embedding":[2]}]}`, wantErr: "index -1 for 2 texts"},
+		{name: "null vector", body: `{"data":[{"index":0,"embedding":[1]},{"index":1,"embedding":null}]}`, wantErr: "no vector for text 1"},
+		{name: "fewer than inputs", body: `{"data":[{"index":0,"embedding":[1]}]}`, wantErr: "1 vectors for 2 texts"},
+		{name: "more than inputs", body: `{"data":[{"index":0,"embedding":[1]},{"index":1,"embedding":[2]},{"index":2,"embedding":[3]}]}`, wantErr: "3 vectors for 2 texts"},
 	}
-	for _, cc := range embeddingClientCases() {
+	for _, cc := range embeddingClientCases {
 		for _, tt := range tests {
 			t.Run(cc.name+"/"+tt.name, func(t *testing.T) {
-				hc, _ := startServer(t, func(w http.ResponseWriter, r *http.Request) {
+				p := startProvider(t, cc, "", func(w http.ResponseWriter, r *http.Request) {
 					_, _ = io.WriteString(w, tt.body)
 				})
-				got, err := cc.build("", hc).GenerateEmbeddings(context.Background(), []string{"first", "second"})
+				got, err := p.GenerateEmbeddings(context.Background(), []string{"first", "second"})
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Errorf("GenerateEmbeddings() = %v, %v, want error containing %q", got, err, tt.wantErr)
+				}
+				if ce := model.AsCallError(err); ce == nil || ce.Class != model.Bad {
+					t.Errorf("error = %v, want a Bad *model.CallError", err)
 				}
 			})
 		}
@@ -231,12 +193,12 @@ func TestNewEmbeddingProvider(t *testing.T) {
 	tests := []struct {
 		name     string
 		provider string
-		want     string
 		wantErr  bool
 	}{
-		{name: "voyageai", provider: "voyageai", want: "voyage"},
-		{name: "voyage alias", provider: "voyage", want: "voyage"},
-		{name: "openai", provider: "openai", want: "openai"},
+		{name: "voyageai", provider: "voyageai"},
+		{name: "voyage alias", provider: "voyage"},
+		{name: "openai", provider: "openai"},
+		{name: "ollama", provider: "ollama"},
 		{name: "unknown", provider: "cohere", wantErr: true},
 		{name: "empty", provider: "", wantErr: true},
 		// Anthropic has no embeddings API.
@@ -252,20 +214,8 @@ func TestNewEmbeddingProvider(t *testing.T) {
 				}
 				return
 			}
-			if err != nil {
-				t.Fatalf("NewEmbeddingProvider() error = %v", err)
-			}
-			switch c := p.(type) {
-			case *VoyageEmbeddingClient:
-				if tt.want != "voyage" || c.apiKey != "test-key" || c.model != "m" || c.httpClient == nil {
-					t.Errorf("got %+v, want %s client with key and model", c, tt.want)
-				}
-			case *OpenAIEmbeddingClient:
-				if tt.want != "openai" || c.apiKey != "test-key" || c.model != "m" || c.httpClient == nil {
-					t.Errorf("got %+v, want %s client with key and model", c, tt.want)
-				}
-			default:
-				t.Errorf("got %T, want %s client", p, tt.want)
+			if err != nil || p == nil {
+				t.Fatalf("NewEmbeddingProvider() = %v, %v", p, err)
 			}
 		})
 	}
@@ -287,5 +237,39 @@ func TestNewEmbeddingProvider_Ollama(t *testing.T) {
 	vecs, err := p.GenerateEmbeddings(context.Background(), []string{"a", "b"})
 	if err != nil || len(vecs) != 2 || vecs[1][1] != 1 {
 		t.Fatalf("vecs=%v err=%v", vecs, err)
+	}
+}
+
+// The deprecated constructors still embed, through the same provider as
+// NewEmbeddingProvider: on the public API with the old default models.
+func TestDeprecatedClients(t *testing.T) {
+	var gotURL, gotModel string
+	swapDefaultTransport(t, func(r *http.Request) {
+		gotURL = r.URL.String()
+		var body struct {
+			Model string `json:"model"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		gotModel = body.Model
+	})
+	clients := map[string]struct {
+		p                  EmbeddingProvider
+		wantURL, wantModel string
+	}{
+		"voyage": {NewVoyageEmbeddingClient("k", ""), "https://api.voyageai.com/v1/embeddings", "voyage-3"},
+		"openai": {NewOpenAIEmbeddingClient("k", ""), "https://api.openai.com/v1/embeddings", "text-embedding-3-small"},
+	}
+	for name, c := range clients {
+		t.Run(name, func(t *testing.T) {
+			if _, err := c.p.GenerateEmbedding(context.Background(), "hello"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.p.GenerateEmbeddings(context.Background(), []string{"hello"}); err != nil {
+				t.Fatal(err)
+			}
+			if gotURL != c.wantURL || gotModel != c.wantModel {
+				t.Errorf("sent %s with model %s, want %s with %s", gotURL, gotModel, c.wantURL, c.wantModel)
+			}
+		})
 	}
 }
