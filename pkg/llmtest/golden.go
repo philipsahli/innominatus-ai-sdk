@@ -126,8 +126,9 @@ func (b *Backend) Requests() []Request {
 }
 
 // Assert compares the recorded calls with testdata/ai-requests/<name>.json,
-// or rewrites that file with -update-ai-requests.
-func (b *Backend) Assert(t *testing.T, name string) {
+// or rewrites that file with -update-ai-requests. It takes testing.TB so a
+// benchmark, or a test of llmtest itself, can pass its own TB.
+func (b *Backend) Assert(t testing.TB, name string) {
 	t.Helper()
 	b.mu.Lock()
 	f := file{Calls: b.calls, Extra: b.extra}
@@ -202,7 +203,7 @@ func (a audit) CallEnded(context.Context, *model.AuditedCall) error { return nil
 
 // anthropicBody is the JSON the anthropic backend posts for req, with its
 // keys sorted.
-func anthropicBody(t *testing.T, req Request) json.RawMessage {
+func anthropicBody(t testing.TB, req Request) json.RawMessage {
 	t.Helper()
 	var body []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
