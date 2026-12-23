@@ -5,6 +5,7 @@ All notable changes to this module. The layout follows [Keep a Changelog](https:
 ## [Unreleased]
 
 ### Changed
+- `llmtest.Backend.Assert` takes a `testing.TB` instead of a `*testing.T`. Callers that pass a `*testing.T` compile unchanged; only code that stores `b.Assert` as a `func(*testing.T, string)` value must change its type.
 - `rag.NewEmbeddingProvider` (and so `rag.NewModule` and `platformai.New` with a `RAG` config) builds every provider from a `model.Embedder` wrapped with `model.InstrumentEmbedder` (component `rag.Component`, `"rag"`). Documents and queries are redacted with `redact.Prompt` before they are sent, each call gets an `ai.model.embed` span, and it is counted and audited when options say so. Before, `openai` and `voyageai` sent texts unredacted, and `ollama` skipped the wrapper too.
 - `rag.NewEmbeddingProvider` and `rag.NewModule` take optional `model.Option` values (`model.WithMetrics`, `model.WithAudit`, `model.WithTracerName`). Existing calls compile unchanged.
 - Errors of rag embedding calls are `*model.CallError` values (use `model.AsCallError`), with the model package's messages instead of `"API request failed with status ..."`.
