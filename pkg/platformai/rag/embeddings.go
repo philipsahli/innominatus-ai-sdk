@@ -1,248 +1,144 @@
 package rag
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"strings"
 	"time"
 
 	"github.com/philipsahli/innominatus-ai-sdk/pkg/model"
 )
 
+// Component is the model.InstrumentEmbedder component of every provider
+// NewEmbeddingProvider builds: the metric label and the audit row's
+// Component.
+const Component = "rag"
+
 const (
 	voyageBaseURL = "https://api.voyageai.com"
 	openAIBaseURL = "https://api.openai.com"
+
+	defaultVoyageModel = "voyage-3"
+	defaultOpenAIModel = "text-embedding-3-small"
+
+	// defaultTimeout is shorter than model.CallTimeout; Config.Timeout
+	// has promised 30s since before the model package existed.
+	defaultTimeout = 30 * time.Second
 )
 
-// embeddingsURL accepts a base URL with or without a trailing slash, so both
-// "https://proxy/prefix" and "https://proxy/prefix/" reach the same endpoint.
-func embeddingsURL(baseURL string) string {
-	return strings.TrimRight(baseURL, "/") + "/v1/embeddings"
+// versionedBase turns a Config.BaseURL (host and optional prefix, without
+// /v1/embeddings) into the base URL the model embedders take, which ends in
+// the version path. A trailing slash is accepted.
+func versionedBase(baseURL, public string) string {
+	if baseURL == "" {
+		baseURL = public
+	}
+	return strings.TrimRight(baseURL, "/") + "/v1"
 }
 
-// embeddingsResponse is the response body shared by the Voyage and OpenAI
-// embeddings APIs.
-type embeddingsResponse struct {
-	Data []struct {
-		// A pointer tells a missing index apart from index 0.
-		Index     *int      `json:"index"`
-		Embedding []float32 `json:"embedding"`
-	} `json:"data"`
-}
-
-// byIndex places each embedding at the input position named by its index
-// field, because the APIs do not promise to return items in input order.
-func (r embeddingsResponse) byIndex(inputs int) ([][]float32, error) {
-	if len(r.Data) != inputs {
-		return nil, fmt.Errorf("invalid embeddings response: got %d embeddings for %d inputs", len(r.Data), inputs)
+// NewEmbeddingProvider builds the provider config names ("openai",
+// "voyageai" or "voyage", "ollama") from a model.Embedder
+// (model.NewOpenAIEmbedder, model.NewVoyageEmbedder,
+// model.NewOllamaEmbedder) wrapped with model.InstrumentEmbedder under the
+// component Component. Every call therefore:
+//
+//   - redacts each text with redact.Prompt before it is sent, documents
+//     and queries alike;
+//   - gets one OpenTelemetry span ("ai.model.embed");
+//   - is counted by the metrics of model.WithMetrics, if given;
+//   - writes an audit start and end row to model.WithAudit, if given;
+//   - returns a *model.CallError on failure (see model.AsCallError).
+//
+// opts are model.InstrumentEmbedder options. No provider allowlist is
+// applied; a caller who needs one builds the embedder with
+// model.GuardEmbedder and passes it to FromEmbedder.
+//
+// Config.BaseURL is the host and optional prefix without /v1/embeddings
+// (Ollama: without /api/embed). Config.Timeout 0 means 30s, for Ollama
+// model.CallTimeout.
+func NewEmbeddingProvider(config Config, opts ...model.Option) (EmbeddingProvider, error) {
+	timeout := config.Timeout
+	if timeout <= 0 {
+		timeout = defaultTimeout
 	}
-	embeddings := make([][]float32, inputs)
-	for _, item := range r.Data {
-		if item.Index == nil {
-			return nil, fmt.Errorf("invalid embeddings response: missing index")
-		}
-		i := *item.Index
-		if i < 0 || i >= inputs {
-			return nil, fmt.Errorf("invalid embeddings response: index %d out of range for %d inputs", i, inputs)
-		}
-		if embeddings[i] != nil {
-			return nil, fmt.Errorf("invalid embeddings response: duplicate index %d", i)
-		}
-		embeddings[i] = item.Embedding
-	}
-	return embeddings, nil
-}
+	withTimeout := model.WithEmbedTimeout(timeout)
 
-// VoyageEmbeddingClient implements EmbeddingProvider using Voyage AI
-type VoyageEmbeddingClient struct {
-	apiKey     string
-	model      string
-	baseURL    string
-	httpClient *http.Client
-}
-
-// NewVoyageEmbeddingClient creates a new Voyage AI embedding client
-func NewVoyageEmbeddingClient(apiKey, model string) *VoyageEmbeddingClient {
-	if model == "" {
-		model = "voyage-3" // Default model
-	}
-	return &VoyageEmbeddingClient{
-		apiKey:  apiKey,
-		model:   model,
-		baseURL: voyageBaseURL,
-		httpClient: &http.Client{
-			Timeout: 30 * time.Second,
-			Transport: &http.Transport{
-				Proxy: http.ProxyFromEnvironment,
-			},
-		},
-	}
-}
-
-// GenerateEmbedding generates an embedding for a single text
-func (c *VoyageEmbeddingClient) GenerateEmbedding(ctx context.Context, text string) ([]float32, error) {
-	embeddings, err := c.GenerateEmbeddings(ctx, []string{text})
-	if err != nil {
-		return nil, err
-	}
-	if len(embeddings) == 0 {
-		return nil, fmt.Errorf("no embeddings returned")
-	}
-	return embeddings[0], nil
-}
-
-// GenerateEmbeddings generates embeddings for multiple texts
-func (c *VoyageEmbeddingClient) GenerateEmbeddings(ctx context.Context, texts []string) ([][]float32, error) {
-	reqBody := map[string]interface{}{
-		"input": texts,
-		"model": c.model,
-	}
-
-	jsonData, err := json.Marshal(reqBody)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "POST", embeddingsURL(c.baseURL), bytes.NewBuffer(jsonData))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.apiKey)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("API request failed with status %d: %s", resp.StatusCode, string(body))
-	}
-
-	var result embeddingsResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("failed to decode response: %w", err)
-	}
-
-	return result.byIndex(len(texts))
-}
-
-// OpenAIEmbeddingClient implements EmbeddingProvider using OpenAI
-type OpenAIEmbeddingClient struct {
-	apiKey     string
-	model      string
-	baseURL    string
-	httpClient *http.Client
-}
-
-// NewOpenAIEmbeddingClient creates a new OpenAI embedding client
-func NewOpenAIEmbeddingClient(apiKey, model string) *OpenAIEmbeddingClient {
-	if model == "" {
-		model = "text-embedding-3-small" // Default model
-	}
-	return &OpenAIEmbeddingClient{
-		apiKey:  apiKey,
-		model:   model,
-		baseURL: openAIBaseURL,
-		httpClient: &http.Client{
-			Timeout: 30 * time.Second,
-			Transport: &http.Transport{
-				Proxy: http.ProxyFromEnvironment,
-			},
-		},
-	}
-}
-
-// GenerateEmbedding generates an embedding for a single text
-func (c *OpenAIEmbeddingClient) GenerateEmbedding(ctx context.Context, text string) ([]float32, error) {
-	embeddings, err := c.GenerateEmbeddings(ctx, []string{text})
-	if err != nil {
-		return nil, err
-	}
-	if len(embeddings) == 0 {
-		return nil, fmt.Errorf("no embeddings returned")
-	}
-	return embeddings[0], nil
-}
-
-// GenerateEmbeddings generates embeddings for multiple texts
-func (c *OpenAIEmbeddingClient) GenerateEmbeddings(ctx context.Context, texts []string) ([][]float32, error) {
-	reqBody := map[string]interface{}{
-		"input": texts,
-		"model": c.model,
-	}
-
-	jsonData, err := json.Marshal(reqBody)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "POST", embeddingsURL(c.baseURL), bytes.NewBuffer(jsonData))
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+c.apiKey)
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to send request: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("API request failed with status %d: %s", resp.StatusCode, string(body))
-	}
-
-	var result embeddingsResponse
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, fmt.Errorf("failed to decode response: %w", err)
-	}
-
-	return result.byIndex(len(texts))
-}
-
-// applyTimeout overrides the constructor's default timeout only for a positive
-// value, so a zero Config.Timeout keeps the 30s default.
-func applyTimeout(c *http.Client, timeout time.Duration) {
-	if timeout > 0 {
-		c.Timeout = timeout
-	}
-}
-
-// NewEmbeddingProvider creates an embedding provider based on the config
-func NewEmbeddingProvider(config Config) (EmbeddingProvider, error) {
+	var e model.Embedder
 	switch config.EmbeddingProvider {
 	case "voyageai", "voyage":
-		c := NewVoyageEmbeddingClient(config.APIKey, config.Model)
-		applyTimeout(c.httpClient, config.Timeout)
-		if config.BaseURL != "" {
-			c.baseURL = config.BaseURL
+		name := config.Model
+		if name == "" {
+			name = defaultVoyageModel
 		}
-		return c, nil
+		e = model.NewVoyageEmbedder(config.APIKey, versionedBase(config.BaseURL, voyageBaseURL), name, withTimeout)
 	case "openai":
-		c := NewOpenAIEmbeddingClient(config.APIKey, config.Model)
-		applyTimeout(c.httpClient, config.Timeout)
-		if config.BaseURL != "" {
-			c.baseURL = config.BaseURL
+		name := config.Model
+		if name == "" {
+			name = defaultOpenAIModel
 		}
-		return c, nil
+		e = model.NewOpenAIEmbedder(config.APIKey, versionedBase(config.BaseURL, openAIBaseURL), name, withTimeout)
 	case "ollama":
 		base := config.BaseURL
 		if base == "" {
 			base = model.DefaultOllamaBaseURL
 		}
-		return FromEmbedder(model.NewOllamaEmbedder(base, config.Model)), nil
+		// Ollama never had the 30s default (it used model.CallTimeout,
+		// as a CPU-only server can be slow), so 0 keeps that.
+		e = model.NewOllamaEmbedder(base, config.Model, model.WithEmbedTimeout(config.Timeout))
 	default:
 		return nil, fmt.Errorf("unsupported embedding provider: %s (supported: voyageai, openai, ollama)", config.EmbeddingProvider)
 	}
+	return FromEmbedder(model.InstrumentEmbedder(e, Component, opts...)), nil
+}
+
+// VoyageEmbeddingClient is an EmbeddingProvider for Voyage AI.
+//
+// Deprecated: use NewEmbeddingProvider with EmbeddingProvider "voyageai",
+// or FromEmbedder(model.NewVoyageEmbedder(...)). It is now a thin wrapper
+// over the same provider and will be removed in a later minor version.
+type VoyageEmbeddingClient struct{ p EmbeddingProvider }
+
+// NewVoyageEmbeddingClient returns a Voyage AI client on the public API;
+// an empty model means voyage-3.
+//
+// Deprecated: use NewEmbeddingProvider with EmbeddingProvider "voyageai".
+func NewVoyageEmbeddingClient(apiKey, model string) *VoyageEmbeddingClient {
+	p, _ := NewEmbeddingProvider(Config{EmbeddingProvider: "voyageai", APIKey: apiKey, Model: model})
+	return &VoyageEmbeddingClient{p: p}
+}
+
+// GenerateEmbedding embeds one text.
+func (c *VoyageEmbeddingClient) GenerateEmbedding(ctx context.Context, text string) ([]float32, error) {
+	return c.p.GenerateEmbedding(ctx, text)
+}
+
+// GenerateEmbeddings embeds texts, one vector per text in order.
+func (c *VoyageEmbeddingClient) GenerateEmbeddings(ctx context.Context, texts []string) ([][]float32, error) {
+	return c.p.GenerateEmbeddings(ctx, texts)
+}
+
+// OpenAIEmbeddingClient is an EmbeddingProvider for OpenAI.
+//
+// Deprecated: use NewEmbeddingProvider with EmbeddingProvider "openai",
+// or FromEmbedder(model.NewOpenAIEmbedder(...)). It is now a thin wrapper
+// over the same provider and will be removed in a later minor version.
+type OpenAIEmbeddingClient struct{ p EmbeddingProvider }
+
+// NewOpenAIEmbeddingClient returns an OpenAI client on the public API; an
+// empty model means text-embedding-3-small.
+//
+// Deprecated: use NewEmbeddingProvider with EmbeddingProvider "openai".
+func NewOpenAIEmbeddingClient(apiKey, model string) *OpenAIEmbeddingClient {
+	p, _ := NewEmbeddingProvider(Config{EmbeddingProvider: "openai", APIKey: apiKey, Model: model})
+	return &OpenAIEmbeddingClient{p: p}
+}
+
+// GenerateEmbedding embeds one text.
+func (c *OpenAIEmbeddingClient) GenerateEmbedding(ctx context.Context, text string) ([]float32, error) {
+	return c.p.GenerateEmbedding(ctx, text)
+}
+
+// GenerateEmbeddings embeds texts, one vector per text in order.
+func (c *OpenAIEmbeddingClient) GenerateEmbeddings(ctx context.Context, texts []string) ([][]float32, error) {
+	return c.p.GenerateEmbeddings(ctx, texts)
 }

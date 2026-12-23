@@ -58,11 +58,11 @@ type VectorStore interface {
 
 // Config holds RAG module configuration
 type Config struct {
-	EmbeddingProvider string        // Provider for embeddings ("voyageai" or "voyage", "openai")
+	EmbeddingProvider string        // Provider for embeddings ("voyageai" or "voyage", "openai", "ollama")
 	APIKey            string        // API key for embedding provider
 	Model             string        // Model name for embeddings
 	EmbeddingDim      int           // Embedding dimension
-	Timeout           time.Duration // HTTP client timeout per call; 0 means 30s
+	Timeout           time.Duration // HTTP client timeout per call; 0 means 30s (Ollama: model.CallTimeout)
 	BaseURL           string        // scheme+host and optional path prefix, without /v1/embeddings; empty means the provider's public API
 }
 

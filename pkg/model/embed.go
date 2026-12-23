@@ -59,6 +59,33 @@ func embedInBatches(ctx context.Context, texts []string, one func(context.Contex
 	return out, nil
 }
 
+// EmbedderOption changes an embedding backend built by NewOllamaEmbedder,
+// NewOpenAIEmbedder or NewVoyageEmbedder.
+type EmbedderOption func(*embedderConfig)
+
+type embedderConfig struct{ timeout time.Duration }
+
+// WithEmbedTimeout sets the HTTP timeout of one embedding request; a value
+// of 0 or less keeps CallTimeout. A caller with a shorter budget for
+// embedding than for a model call (rag uses 30s) sets it here.
+func WithEmbedTimeout(d time.Duration) EmbedderOption {
+	return func(c *embedderConfig) {
+		if d > 0 {
+			c.timeout = d
+		}
+	}
+}
+
+func embedHTTPClient(opts []EmbedderOption) *http.Client {
+	c := embedderConfig{timeout: CallTimeout}
+	for _, o := range opts {
+		o(&c)
+	}
+	hc := newHTTPClient()
+	hc.Timeout = c.timeout
+	return hc
+}
+
 type ollamaEmbedder struct {
 	http    *http.Client
 	baseURL string
@@ -68,8 +95,8 @@ type ollamaEmbedder struct {
 // NewOllamaEmbedder returns the Ollama embedding backend: POST
 // {baseURL}/api/embed with a batch of inputs. Ollama returns L2-normalised
 // vectors, so cosine and inner-product search agree.
-func NewOllamaEmbedder(baseURL, model string) Embedder {
-	return &ollamaEmbedder{http: newHTTPClient(), baseURL: strings.TrimRight(baseURL, "/"), model: model}
+func NewOllamaEmbedder(baseURL, model string, opts ...EmbedderOption) Embedder {
+	return &ollamaEmbedder{http: embedHTTPClient(opts), baseURL: strings.TrimRight(baseURL, "/"), model: model}
 }
 
 func (e *ollamaEmbedder) Name() (string, string) { return ProviderOllama, e.model }
@@ -98,22 +125,38 @@ func (e *ollamaEmbedder) Embed(ctx context.Context, texts []string) (Embedding, 
 	})
 }
 
+// ProviderVoyage is the provider name of NewVoyageEmbedder.
+const ProviderVoyage = "voyage"
+
+// DefaultVoyageBaseURL is the public Voyage AI API, with the version path.
+const DefaultVoyageBaseURL = "https://api.voyageai.com/v1"
+
+// openAIEmbedder speaks the /embeddings API that OpenAI and Voyage AI
+// share: the same request ({"model", "input"}) and the same data[] answer.
 type openAIEmbedder struct {
-	http    *http.Client
-	apiKey  string
-	baseURL string
-	model   string
+	http     *http.Client
+	provider string
+	apiKey   string
+	baseURL  string
+	model    string
 }
 
 // NewOpenAIEmbedder returns the OpenAI-compatible embedding backend: POST
 // {baseURL}/embeddings. baseURL includes the version path, as for
 // NewOpenAI (https://api.openai.com/v1). apiKey may be empty for a local
 // server.
-func NewOpenAIEmbedder(apiKey, baseURL, model string) Embedder {
-	return &openAIEmbedder{http: newHTTPClient(), apiKey: apiKey, baseURL: strings.TrimRight(baseURL, "/"), model: model}
+func NewOpenAIEmbedder(apiKey, baseURL, model string, opts ...EmbedderOption) Embedder {
+	return &openAIEmbedder{http: embedHTTPClient(opts), provider: ProviderOpenAI, apiKey: apiKey, baseURL: strings.TrimRight(baseURL, "/"), model: model}
 }
 
-func (e *openAIEmbedder) Name() (string, string) { return ProviderOpenAI, e.model }
+// NewVoyageEmbedder returns the Voyage AI embedding backend: POST
+// {baseURL}/embeddings, the same request and answer as OpenAI's. baseURL
+// includes the version path (DefaultVoyageBaseURL).
+func NewVoyageEmbedder(apiKey, baseURL, model string, opts ...EmbedderOption) Embedder {
+	return &openAIEmbedder{http: embedHTTPClient(opts), provider: ProviderVoyage, apiKey: apiKey, baseURL: strings.TrimRight(baseURL, "/"), model: model}
+}
+
+func (e *openAIEmbedder) Name() (string, string) { return e.provider, e.model }
 
 func (e *openAIEmbedder) Embed(ctx context.Context, texts []string) (Embedding, error) {
 	return embedInBatches(ctx, texts, func(ctx context.Context, batch []string) (Embedding, error) {
@@ -131,39 +174,62 @@ func (e *openAIEmbedder) Embed(ctx context.Context, texts []string) (Embedding, 
 			return Embedding{}, ce
 		}
 		if status != http.StatusOK {
+			// OpenAI answers {"error":{"message"}}, Voyage {"detail"}.
 			var body struct {
 				Error struct {
 					Message string `json:"message"`
 				} `json:"error"`
+				Detail string `json:"detail"`
 			}
 			_ = json.Unmarshal(data, &body)
-			return Embedding{}, httpError(classOf(status), status, hdr, body.Error.Message, fmt.Sprintf("model %s or the path /embeddings is not on the server", e.model))
+			msg := body.Error.Message
+			if msg == "" {
+				msg = body.Detail
+			}
+			return Embedding{}, httpError(classOf(status), status, hdr, msg, fmt.Sprintf("model %s or the path /embeddings is not on the server", e.model))
 		}
 		var out struct {
 			Data []struct {
-				Index     int       `json:"index"`
+				Index     *int      `json:"index"`
 				Embedding []float32 `json:"embedding"`
 			} `json:"data"`
+			// OpenAI counts prompt_tokens (and total_tokens); Voyage
+			// counts only total_tokens.
 			Usage struct {
 				PromptTokens int64 `json:"prompt_tokens"`
+				TotalTokens  int64 `json:"total_tokens"`
 			} `json:"usage"`
 		}
 		if err := json.Unmarshal(data, &out); err != nil {
 			return Embedding{}, &CallError{Class: Bad, Msg: cut("decode answer: "+err.Error(), maxErrBytes)}
 		}
+		if len(out.Data) != len(batch) {
+			return Embedding{}, &CallError{Class: Bad, Msg: fmt.Sprintf("the provider returned %d vectors for %d texts", len(out.Data), len(batch))}
+		}
 		vecs := make([][]float32, len(batch))
 		for _, d := range out.Data {
-			if d.Index < 0 || d.Index >= len(vecs) {
-				return Embedding{}, &CallError{Class: Bad, Msg: fmt.Sprintf("the provider returned index %d for %d texts", d.Index, len(batch))}
+			// The API does not promise input order, so the index places
+			// each vector; a missing one would silently land at 0.
+			if d.Index == nil {
+				return Embedding{}, &CallError{Class: Bad, Msg: "the provider returned a vector without an index"}
 			}
-			vecs[d.Index] = d.Embedding
-		}
-		for i, v := range vecs {
-			if v == nil {
-				return Embedding{}, &CallError{Class: Bad, Msg: fmt.Sprintf("the provider returned no vector for text %d", i)}
+			k := *d.Index
+			if k < 0 || k >= len(vecs) {
+				return Embedding{}, &CallError{Class: Bad, Msg: fmt.Sprintf("the provider returned index %d for %d texts", k, len(batch))}
 			}
+			if vecs[k] != nil {
+				return Embedding{}, &CallError{Class: Bad, Msg: fmt.Sprintf("the provider returned index %d twice", k)}
+			}
+			if d.Embedding == nil {
+				return Embedding{}, &CallError{Class: Bad, Msg: fmt.Sprintf("the provider returned no vector for text %d", k)}
+			}
+			vecs[k] = d.Embedding
 		}
-		return Embedding{Vectors: vecs, InputTokens: out.Usage.PromptTokens}, nil
+		tokens := out.Usage.PromptTokens
+		if tokens == 0 {
+			tokens = out.Usage.TotalTokens
+		}
+		return Embedding{Vectors: vecs, InputTokens: tokens}, nil
 	})
 }
 

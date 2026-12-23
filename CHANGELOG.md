@@ -4,6 +4,21 @@ All notable changes to this module. The layout follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+### Changed
+- `rag.NewEmbeddingProvider` (and so `rag.NewModule` and `platformai.New` with a `RAG` config) builds every provider from a `model.Embedder` wrapped with `model.InstrumentEmbedder` (component `rag.Component`, `"rag"`). Documents and queries are redacted with `redact.Prompt` before they are sent, each call gets an `ai.model.embed` span, and it is counted and audited when options say so. Before, `openai` and `voyageai` sent texts unredacted, and `ollama` skipped the wrapper too.
+- `rag.NewEmbeddingProvider` and `rag.NewModule` take optional `model.Option` values (`model.WithMetrics`, `model.WithAudit`, `model.WithTracerName`). Existing calls compile unchanged.
+- Errors of rag embedding calls are `*model.CallError` values (use `model.AsCallError`), with the model package's messages instead of `"API request failed with status ..."`.
+- The `openai` and `voyageai` providers send at most 32 texts per request (the model embedders' batch size); before, all texts went in one request.
+- `rag.Config.Timeout` now also applies to `ollama`; 0 keeps `model.CallTimeout` there and 30s for `openai` and `voyageai`, as before. `rag.Config.BaseURL` and the default models are unchanged.
+- `rag.NewEmbeddingProvider` returns the `rag.FromEmbedder` adapter for every provider, no longer `*rag.OpenAIEmbeddingClient` or `*rag.VoyageEmbeddingClient`; code that type-asserts its result to those types gets `ok == false`.
+
+### Added
+- `model.NewVoyageEmbedder` and `model.ProviderVoyage` (`"voyage"`), `model.DefaultVoyageBaseURL`. It reads `usage.total_tokens` into `Embedding.InputTokens`.
+- `model.EmbedderOption` and `model.WithEmbedTimeout`; `model.NewOllamaEmbedder` and `model.NewOpenAIEmbedder` take them as optional trailing arguments.
+
+### Deprecated
+- `rag.NewOpenAIEmbeddingClient`, `rag.NewVoyageEmbeddingClient` and the types `rag.OpenAIEmbeddingClient`, `rag.VoyageEmbeddingClient`. They are thin wrappers over `rag.NewEmbeddingProvider` now, with its redaction and errors, and will be removed in a later minor version. Use `rag.NewEmbeddingProvider` or `rag.FromEmbedder(model.NewOpenAIEmbedder(...))`.
+
 ## [v0.6.0] - 2026-12-22
 
 ### Added

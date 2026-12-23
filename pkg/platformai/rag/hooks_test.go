@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/philipsahli/innominatus-ai-sdk/pkg/model"
 	"github.com/philipsahli/innominatus-ai-sdk/pkg/platformai/rag"
 	"github.com/philipsahli/innominatus-ai-sdk/pkg/redact/redacttest"
 )
@@ -96,4 +97,103 @@ func TestNewEmbeddingProvider_RedactsBeforeSending(t *testing.T) {
 			}
 		})
 	}
+}
+
+type countingMetrics struct {
+	mu         sync.Mutex
+	calls      []string // component/provider/outcome
+	redactions int
+}
+
+func (m *countingMetrics) RecordAIModelCall(component, provider, outcome string, _, _ int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls = append(m.calls, component+"/"+provider+"/"+outcome)
+}
+
+func (m *countingMetrics) RecordAIPromptRedactions(_ string, n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.redactions += n
+}
+
+type recordingAudit struct {
+	mu             sync.Mutex
+	started, ended []model.AuditedCall
+}
+
+func (a *recordingAudit) CallStarted(_ context.Context, c *model.AuditedCall) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.started = append(a.started, *c)
+	return nil
+}
+
+func (a *recordingAudit) CallEnded(_ context.Context, c *model.AuditedCall) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.ended = append(a.ended, *c)
+	return nil
+}
+
+// The model.Option values given to NewEmbeddingProvider and NewModule reach
+// the instrument wrapper: one counted call with its redactions, and an
+// audit start and end row, under the component "rag".
+func TestNewEmbeddingProvider_MetricsAndAudit(t *testing.T) {
+	corpus, err := redacttest.Corpus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantProvider := map[string]string{"openai": model.ProviderOpenAI, "voyageai": model.ProviderVoyage, "ollama": model.ProviderOllama}
+	build := map[string]func(rag.Config, ...model.Option) (rag.EmbeddingProvider, error){
+		"NewEmbeddingProvider": rag.NewEmbeddingProvider,
+		"NewModule": func(c rag.Config, opts ...model.Option) (rag.EmbeddingProvider, error) {
+			m, err := rag.NewModule(c, opts...)
+			if err != nil {
+				return nil, err
+			}
+			return moduleEmbedder{m}, nil
+		},
+	}
+	for via, newProvider := range build {
+		for _, provider := range configProviders {
+			t.Run(via+"/"+provider, func(t *testing.T) {
+				srv, _ := fakeEmbedAPI(t)
+				metrics, audit := &countingMetrics{}, &recordingAudit{}
+				p, err := newProvider(rag.Config{EmbeddingProvider: provider, APIKey: "k", Model: "m", BaseURL: srv.URL},
+					model.WithMetrics(metrics), model.WithAudit(audit))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := p.GenerateEmbedding(context.Background(), corpus[0].Text); err != nil {
+					t.Fatalf("embed: %v", err)
+				}
+				want := rag.Component + "/" + wantProvider[provider] + "/ok"
+				if len(metrics.calls) != 1 || metrics.calls[0] != want {
+					t.Errorf("metrics calls = %v, want [%s]", metrics.calls, want)
+				}
+				if metrics.redactions < 1 {
+					t.Errorf("metrics redactions = %d, want at least 1", metrics.redactions)
+				}
+				if len(audit.started) != 1 || len(audit.ended) != 1 {
+					t.Fatalf("audit rows: %d started, %d ended, want 1 and 1", len(audit.started), len(audit.ended))
+				}
+				end := audit.ended[0]
+				if end.Component != rag.Component || end.Provider != wantProvider[provider] || end.Model != "m" || end.Outcome != "ok" || end.RedactionCount < 1 || end.TokensIn != 1 {
+					t.Errorf("audit end row = %+v", end)
+				}
+			})
+		}
+	}
+}
+
+// moduleEmbedder embeds through a Module: AddDocument for one text.
+type moduleEmbedder struct{ m *rag.Module }
+
+func (e moduleEmbedder) GenerateEmbedding(ctx context.Context, text string) ([]float32, error) {
+	return nil, e.m.AddDocument(ctx, "doc", text, nil)
+}
+
+func (e moduleEmbedder) GenerateEmbeddings(ctx context.Context, texts []string) ([][]float32, error) {
+	panic("not used")
 }

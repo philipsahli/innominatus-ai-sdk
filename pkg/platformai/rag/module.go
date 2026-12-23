@@ -3,6 +3,8 @@ package rag
 import (
 	"context"
 	"fmt"
+
+	"github.com/philipsahli/innominatus-ai-sdk/pkg/model"
 )
 
 // Module provides RAG functionality
@@ -23,10 +25,11 @@ func (m *Module) adder() *Retriever {
 	return m.retriever
 }
 
-// NewModule creates a new RAG module
-func NewModule(config Config) (*Module, error) {
-	// Create embedding provider
-	embedder, err := NewEmbeddingProvider(config)
+// NewModule creates a RAG module on an in-memory store. Its embedder comes
+// from NewEmbeddingProvider(config, opts...), so documents and queries are
+// redacted, traced, counted and audited as that function describes.
+func NewModule(config Config, opts ...model.Option) (*Module, error) {
+	embedder, err := NewEmbeddingProvider(config, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create embedding provider: %w", err)
 	}
