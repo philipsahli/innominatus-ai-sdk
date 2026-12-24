@@ -4,6 +4,8 @@ All notable changes to this module. The layout follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+## [v0.7.0] - 2026-12-23
+
 ### Changed
 - `llmtest.Backend.Assert` takes a `testing.TB` instead of a `*testing.T`. Callers that pass a `*testing.T` compile unchanged; only code that stores `b.Assert` as a `func(*testing.T, string)` value must change its type.
 - `rag.NewEmbeddingProvider` (and so `rag.NewModule` and `platformai.New` with a `RAG` config) builds every provider from a `model.Embedder` wrapped with `model.InstrumentEmbedder` (component `rag.Component`, `"rag"`). Documents and queries are redacted with `redact.Prompt` before they are sent, each call gets an `ai.model.embed` span, and it is counted and audited when options say so. Before, `openai` and `voyageai` sent texts unredacted, and `ollama` skipped the wrapper too.
@@ -72,7 +74,8 @@ First tagged version.
 - `pkg/redact`: removes known secret values and fixed credential patterns (tokens, keys, PEM blocks, URL passwords, JWTs, credential-named JSON fields) from log lines, plus prompt-only rules (credential assignments, Terraform variable defaults, "the password is ..." prose, high-entropy strings). `pkg/redact/redacttest` serves a corpus of fake secrets.
 - Already present at this tag: `pkg/platformai` (facade and `Config`), `pkg/platformai/codemapping`, `pkg/platformai/rag` and `pkg/platformai/llm`.
 
-[Unreleased]: https://github.com/philipsahli/innominatus-ai-sdk/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/philipsahli/innominatus-ai-sdk/compare/v0.7.0...HEAD
+[v0.7.0]: https://github.com/philipsahli/innominatus-ai-sdk/compare/v0.6.0...v0.7.0
 [v0.6.0]: https://github.com/philipsahli/innominatus-ai-sdk/compare/v0.5.0...v0.6.0
 [v0.5.0]: https://github.com/philipsahli/innominatus-ai-sdk/compare/v0.4.0...v0.5.0
 [v0.4.0]: https://github.com/philipsahli/innominatus-ai-sdk/compare/v0.3.0...v0.4.0
