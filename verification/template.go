@@ -10,8 +10,8 @@ import (
 )
 
 // Verification script template for testing features end-to-end.
-// Copy it to verification/<feature>/verify.go and run it from that directory:
-// common.SaveJSON writes artifacts relative to it, to docs/verification/.
+// Copy it to verification/<feature>/verify.go and run it from anywhere in the
+// repo: common.SaveJSON writes artifacts to docs/verification/ under the root.
 
 func main() {
 	ctx := context.Background()

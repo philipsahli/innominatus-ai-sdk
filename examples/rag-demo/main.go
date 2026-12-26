@@ -163,7 +163,10 @@ When configuring Kubernetes resources for production workloads:
 		log.Fatalf("Failed to add documents: %v", err)
 	}
 
-	count, _ := ragModule.Count(ctx)
+	count, err := ragModule.Count(ctx)
+	if err != nil {
+		log.Fatalf("Failed to count documents: %v", err)
+	}
 	fmt.Printf("✅ Successfully added %d documents to knowledge base\n", count)
 	fmt.Println()
 

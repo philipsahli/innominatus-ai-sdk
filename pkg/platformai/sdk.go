@@ -17,7 +17,9 @@ type SDK struct {
 }
 
 // New creates a new SDK instance. The model, when configured, is wrapped by
-// model.Instrument, so every prompt is redacted before it leaves.
+// model.Instrument, so every prompt is redacted before it leaves. The RAG
+// module, when configured, embeds through rag.NewEmbeddingProvider, which
+// redacts every document and query the same way.
 func New(ctx context.Context, config *Config) (*SDK, error) {
 	if config == nil {
 		return nil, fmt.Errorf("invalid config: %w: config is nil", ErrInvalidConfig)

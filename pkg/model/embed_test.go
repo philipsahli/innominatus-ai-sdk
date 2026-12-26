@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -104,6 +105,63 @@ func TestEmbedders_Errors(t *testing.T) {
 	_, err = NewOllamaEmbedder(short.URL, "m").Embed(context.Background(), []string{"a", "b"})
 	require.Error(t, err, "one vector for two texts")
 	assert.Equal(t, Bad, AsCallError(err).Class)
+}
+
+// Voyage takes the OpenAI request and answers with total_tokens only, and
+// its errors carry "detail" instead of error.message.
+func TestVoyageEmbedder(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/v1/embeddings", r.URL.Path)
+		assert.Equal(t, "Bearer vk", r.Header.Get("Authorization"))
+		var body struct {
+			Model string   `json:"model"`
+			Input []string `json:"input"`
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		if body.Model == "nope" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"detail":"model nope is not supported"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"object":"embedding","embedding":[0.5,0.5],"index":0}],"model":"voyage-3","usage":{"total_tokens":9}}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	e := NewVoyageEmbedder("vk", srv.URL+"/v1/", "voyage-3")
+	provider, name := e.Name()
+	assert.Equal(t, ProviderVoyage, provider)
+	assert.Equal(t, "voyage-3", name)
+	emb, err := e.Embed(context.Background(), []string{"a"})
+	require.NoError(t, err)
+	assert.Equal(t, [][]float32{{0.5, 0.5}}, emb.Vectors)
+	assert.Equal(t, int64(9), emb.InputTokens)
+
+	_, err = NewVoyageEmbedder("vk", srv.URL+"/v1", "nope").Embed(context.Background(), []string{"a"})
+	require.Error(t, err)
+	assert.Equal(t, Bad, AsCallError(err).Class)
+	assert.Contains(t, err.Error(), "model nope is not supported")
+}
+
+// WithEmbedTimeout ends a slow request as Busy; 0 keeps CallTimeout.
+func TestWithEmbedTimeout(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(150 * time.Millisecond):
+		case <-release:
+			return
+		}
+		_, _ = w.Write([]byte(`{"embeddings":[[1]]}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+
+	_, err := NewOllamaEmbedder(srv.URL, "m", WithEmbedTimeout(20*time.Millisecond)).Embed(context.Background(), []string{"a"})
+	require.Error(t, err)
+	assert.Equal(t, Busy, AsCallError(err).Class)
+
+	_, err = NewOllamaEmbedder(srv.URL, "m", WithEmbedTimeout(0)).Embed(context.Background(), []string{"a"})
+	require.NoError(t, err)
 }
 
 // A secret in a document is removed before the provider sees it, the
