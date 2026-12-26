@@ -4,7 +4,7 @@ All notable changes to this module. The layout follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
-## [v0.7.0] - 2026-12-23
+## [v0.7.0] - 2026-12-24
 
 ### Changed
 - `llmtest.Backend.Assert` takes a `testing.TB` instead of a `*testing.T`. Callers that pass a `*testing.T` compile unchanged; only code that stores `b.Assert` as a `func(*testing.T, string)` value must change its type.
